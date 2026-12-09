@@ -33,149 +33,107 @@ cd openllm-ocr-annotator
 uv sync --group dev
 ```
 
-Copy the environment template and configure the providers you use:
+For first-time setup, copy the environment template from the repository root and fill in the variables for your provider.
 
 ```bash
 cp .env.example .env
 ```
 
-`apps/app.py` loads `.env` automatically.
+`apps/app.py` loads the repository's `.env` automatically. Run the commands below from the repository root with the virtual environment active. You can also use `uv run python`.
 
 ## 🚀 Quick Start
 
-You can run the annotator using:
-```bash
-python apps/app.py
-```
+Run `python apps/app.py` to load `configs/config.yaml`. To use your own configuration, save it under `configs/` and pass the filename without `.yaml` to `--config-name`.
 
-### Usage Examples
+### Create a task
 
-The annotator now uses [Hydra](https://hydra.cc/) configuration groups. The default entry point loads `configs/config.yaml`, so most runs do not need a `--config` argument.
-
-#### Basic Usage
-
-Run with the default configuration:
-
-```bash
-python apps/app.py
-```
-
-Override values from the command line:
-
-```bash
-python apps/app.py task.max_files=10 task.input_dir=./data/images
-python apps/app.py task.output_dir=./data/outputs dataset=foreign_trade
-```
-
-Print the resolved job configuration without running annotation:
-
-```bash
-python apps/app.py --cfg job
-```
-
-#### Configuration Layout
-
-Hydra composes the runtime configuration from `configs/config.yaml`:
+Save this example as `configs/ocr_demo.yaml`. Put the images in `./data/images` and replace `<model-name>` with a vision model available at your endpoint.
 
 ```yaml
 defaults:
   - base_schema
-  - task: foreign_trade
-  - annotators@task: foreign_trade_default
-  - ensemble@task: weighted_vote
-  - dataset@task: foreign_trade
   - _self_
 
-version: "1.0"
+task:
+  task_id: ocr_demo
+  input_dir: ./data/images
+  output_dir: ./data/outputs
+  prompt_path: ./examples/prompt_templates.yaml
+  annotators:
+    - name: ocr
+      type: curator
+      task: ocr
+      provider:
+        model_name: "openai/<model-name>"
+        backend: litellm
+  ensemble:
+    enabled: false
+  dataset:
+    enabled: false
 
 hydra:
   job:
     chdir: false
 ```
 
-The registered structured schema validates field names and value types during
-composition. Unknown options fail fast instead of being silently ignored.
-
-The task settings live in `configs/task/foreign_trade.yaml`:
-
-```yaml
-task_id: foreign_trade_20250519
-input_dir: "./data/images"
-output_dir: "./data/outputs"
-max_files: 20
-num_samples: 1
+```bash
+python apps/app.py --config-name ocr_demo --cfg job
+python apps/app.py --config-name ocr_demo task.max_files=10
 ```
 
-Annotators live in `configs/annotators/foreign_trade_default.yaml` and are merged under `task.annotators` by `annotators@task`:
+`--cfg job` displays the composed configuration without sending requests. `base_schema` defines the supported fields and their types. `hydra.job.chdir: false` keeps relative paths based on the directory where you start the command.
+
+You can also split settings into Hydra groups. For example, `annotators@task: my_models` loads `configs/annotators/my_models.yaml` and merges its `annotators` list into `task.annotators`.
+
+### Connect a model
+
+Set the appropriate variables in `.env`. The model prefix tells LiteLLM which protocol to use.
+
+| Endpoint | `provider.model_name` | Environment variables |
+| --- | --- | --- |
+| OpenAI or a compatible gateway | `openai/<model-name>` | `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` |
+| Gemini API | `gemini/<model-name>` | `GEMINI_API_KEY`, optionally `GEMINI_API_BASE` |
+| OpenAI-compatible Gemini gateway | `openai/google/<model-name>` | `GEMINI_API_KEY`, `GEMINI_API_BASE` |
+| Local Qwen on vLLM | `openai/Qwen/<model-name>` | `VLLM_API_KEY` if the server requires authentication |
+
+To connect to local vLLM, set `provider.backend_params.base_url` to the local endpoint, such as `http://127.0.0.1:8000/v1`. Use the model name reported by the server. For compatible gateways, supply the base address up to any required version segment. The client appends `/chat/completions`.
+
+With the LiteLLM backend, explicitly setting both `provider.backend_params.max_requests_per_minute` and `max_tokens_per_minute` lets Curator use those limits and skip its startup rate-limit request.
+
+### Configure prompts
+
+Set `task.prompt_path` for the whole task. An annotator can override it with its own `prompt_path`. If neither is set, the runner uses [examples/prompt_templates.yaml](examples/prompt_templates.yaml).
+
+**YAML templates.** The runner selects a prompt by annotator type and task, such as `curator.ocr`, then falls back to the same task under `default`. The top-level `variables` map supplies values for `{{variable_name}}` placeholders. `&ocr` names a YAML block and `*ocr` reuses it.
 
 ```yaml
-annotators:
-  - name: "gpt"
-    type: curator
-    task: "vision_extraction"
-    provider:
-      model_name: "openai/gpt-5"
-      backend: "litellm"
-      backend_params:
-        require_all_responses: false
-        max_tokens_per_minute: 100000000
-      generation_params:
-        max_tokens: 4096
-    weight: 1.0
-    output_format: json
-    enabled: true
-    prompt_path: "./examples/prompt_templates.yaml"
-```
+variables:
+  output_format: JSON
 
-Ensemble and dataset options are configured separately:
+default:
+  ocr: &ocr
+    system: "Transcribe visible text and return {{output_format}}."
+    user: "Extract the text from this image."
 
-```yaml
-# configs/ensemble/weighted_vote.yaml
-ensemble:
-  enabled: true
-  method: "weighted_vote"
-  min_confidence: 0.5
-  agreement_threshold: 0.6
-  output_format: json
-```
-
-```yaml
-# configs/dataset/foreign_trade.yaml
-dataset:
-  enabled: true
-  name: "foreign_trade_20250519"
-  version: "1.0"
-  description: "Dataset for foreign trade document analysis."
-  format: json
-  output_dir: "./datasets/foreign_trade_20250519"
-  split_ratio: 0.9
-  num_samples: -1
-```
-
-`dataset.output_dir` is an independent output root; it is not joined to
-`task.output_dir`. The converted Hugging Face dataset is written below its
-`dataset/` subdirectory.
-
-`prompt_templates.yaml` is still configured through `prompt_path`:
-
-```yaml
 curator:
-  vision_extraction:
-    system: |
-      You are an expert in foreign trade document analysis. Your task is to extract key information
-      from Chinese foreign trade documents with high precision.
-
-    user: |
-      Analyze this foreign trade document and extract the following specific fields:......
+  ocr: *ocr
 ```
 
-**Note**: annotation results are stored under `{task.output_dir}/{annotator.name}/{annotator.model}`. You can add more annotators to `configs/annotators/*.yaml` and switch between them from the command line.
+**Text files.** Point `prompt_path` to a directory containing UTF-8 `system.txt` and `user.txt`. The runner sends a separate system message followed by a user message with the image and then the text from `user.txt`.
 
-#### verify the annotations (sample n samples and verify the annotations)
-```python
+### Sampling and results
+
+Set `task.num_samples` to the number of samples to generate per image. To run another configuration in the same command, add an entry under `task.profiles`. Each profile uses the input, prompt settings, and output root of the main task and defines its own `task_id`, `num_samples`, and `annotators`. Generation options such as `temperature` go under `provider.generation_params`.
+
+Each annotator writes JSON to `{task.output_dir}/{task.task_id}/{annotator.name}/{annotator.model}/`. Slashes in model names create subdirectories. A run with more than one sample per image writes to `sampling/sample_0/`, `sampling/sample_1/`, and subsequent sample directories. Existing result files are reused. Use a new task ID to keep the previous outputs when changing a prompt or sampling setting.
+
+Enable `task.ensemble.enabled` to vote over annotations. To export a Hugging Face dataset from those results, also enable `task.dataset.enabled`. The dataset is written under `{task.dataset.output_dir}/dataset/`.
+
+To inspect annotations in the web viewer, run the following command.
+
+```bash
 streamlit run apps/streamlit_viewer.py
 ```
-You will get the accuracy of the annotations, and you can also view the annotations in a web-based UI.
 
 ## Development
 

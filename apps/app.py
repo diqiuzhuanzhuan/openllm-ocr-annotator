@@ -24,22 +24,20 @@ def main(config: DictConfig) -> None:
     logging.getLogger("LiteLLM").setLevel(logging.WARNING)
     config_manager = AnnotatorConfigManager.from_omegaconf(config)
 
-    annotator_configs = config_manager.get_enabled_annotators()
-    task_config = config_manager.get_task_config()
-    ensemble_config = config_manager.get_ensemble_config()
-    dataset_config = config_manager.get_dataset_config()
-
-    run_batch_annotation(
-        task_config=task_config,
-        dataset_config=dataset_config,
-        annotator_configs=annotator_configs,
-        ensemble_config=ensemble_config,
-        format=ensemble_config.output_format,
-        max_files=task_config.max_files,
-        create_dataset=dataset_config.enabled,
-        dataset_split_ratio=dataset_config.split_ratio,
-        num_samples=task_config.num_samples,
-    )
+    for task in config_manager.get_task_runs():
+        run_batch_annotation(
+            task_config=task,
+            dataset_config=task.dataset,
+            annotator_configs=[
+                annotator for annotator in task.annotators if annotator.enabled
+            ],
+            ensemble_config=task.ensemble,
+            format=task.ensemble.output_format,
+            max_files=task.max_files,
+            create_dataset=task.dataset.enabled,
+            dataset_split_ratio=task.dataset.split_ratio,
+            num_samples=task.num_samples,
+        )
 
 
 if __name__ == "__main__":

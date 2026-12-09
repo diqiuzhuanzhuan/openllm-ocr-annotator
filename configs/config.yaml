@@ -1,13 +1,16 @@
+# Hydra 按顺序加载并合并下面的配置。
+# `配置组@task` 会把该文件的内容合并到 `task` 下。
 defaults:
-  - base_schema
-  - task: foreign_trade
-  - annotators@task: foreign_trade_default
-  - ensemble@task: weighted_vote
-  - dataset@task: foreign_trade
-  - _self_
+  - base_schema  # 加载 Python 中注册的结构化配置，校验字段名和类型。
+  - task: foreign_trade  # task/foreign_trade.yaml，设置输入、输出和抽样参数。
+  - annotators@task: foreign_trade_default  # annotators/ 下的同名文件，合并为 task.annotators。
+  - ensemble@task: weighted_vote  # ensemble/ 下的同名文件，合并为 task.ensemble。
+  - dataset@task: foreign_trade  # dataset/ 下的同名文件，合并为 task.dataset。
+  - _self_  # 最后合并当前文件，同名字段以当前文件为准。
 
+# 项目的配置版本。
 version: "1.0"
 
 hydra:
   job:
-    chdir: false
+    chdir: false  # 保留启动目录，相对路径以该目录为基准。

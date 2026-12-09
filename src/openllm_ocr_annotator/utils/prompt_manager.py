@@ -4,7 +4,6 @@
 # read the prompt template from a file
 
 
-import os
 from pathlib import Path
 import yaml
 from typing import Dict, Optional
@@ -23,14 +22,23 @@ class PromptManager:
             prompt_path = root_dir / "examples" / "prompt_templates.yaml"
 
         self.config_path = prompt_path
+        self.is_prompt_directory = Path(prompt_path).is_dir()
         self.load_config()
         self.default_variables = self.config.get("variables", {})
 
     def load_config(self) -> None:
-        if not os.path.exists(self.config_path):
+        path = Path(self.config_path)
+        if self.is_prompt_directory:
+            self.config = {
+                "system": (path / "system.txt").read_text(encoding="utf-8"),
+                "user": (path / "user.txt").read_text(encoding="utf-8"),
+            }
+            return
+
+        if not path.exists():
             raise FileNotFoundError(f"Config file not found: {self.config_path}")
 
-        with open(self.config_path, "r") as f:
+        with path.open("r") as f:
             self.config = yaml.safe_load(f)
 
     def _replace_variables(self, template: str, variables: Dict[str, str]) -> str:
@@ -65,7 +73,9 @@ class PromptManager:
             Dict containing processed system and user prompts
         """
         # Get base template
-        if annotator_type in self.config and task in self.config[annotator_type]:
+        if self.is_prompt_directory:
+            template = self.config
+        elif annotator_type in self.config and task in self.config[annotator_type]:
             template = self.config[annotator_type][task]
         elif "default" in self.config and task in self.config["default"]:
             template = self.config["default"][task]

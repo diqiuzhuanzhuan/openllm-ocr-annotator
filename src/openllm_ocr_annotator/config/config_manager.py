@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2025 Loong Ma
 # SPDX-License-Identifier: MIT
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional
 import yaml
 from pathlib import Path
@@ -170,6 +170,15 @@ class DatasetConfig:
 
 
 @dataclass
+class TaskProfile:
+    """Overrides for an additional run of the same input task."""
+
+    task_id: str = "default_task"
+    num_samples: int = 1
+    annotators: List[AnnotatorConfig] = field(default_factory=list)
+
+
+@dataclass
 class TaskConfig:
     """Main task configuration"""
 
@@ -182,6 +191,7 @@ class TaskConfig:
     dataset: DatasetConfig = field(default_factory=DatasetConfig)
     max_files: int = -1  # -1 means no limit
     num_samples: int = 1  # Number of samples per image
+    profiles: Dict[str, TaskProfile] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, config: Dict) -> "TaskConfig":
@@ -277,6 +287,15 @@ class AnnotatorConfigManager:
                 f"{sorted(unknown_fields)}. Valid fields are: {sorted(valid_fields)}"
             )
 
+    def _parse_annotators(
+        self, configs: List[Dict], path: str
+    ) -> List[AnnotatorConfig]:
+        annotators = []
+        for i, config in enumerate(configs):
+            self._validate_config_keys(config, AnnotatorConfig, f"{path}[{i}]")
+            annotators.append(AnnotatorConfig.from_dict(config))
+        return annotators
+
     def _parse_task_config(self, task_config: Dict) -> TaskConfig:
         """Parse task configuration section.
 
@@ -291,18 +310,18 @@ class AnnotatorConfigManager:
         # Validate main task config
         self._validate_config_keys(task_config, TaskConfig)
 
-        # Parse and validate annotator configs
-        annotators = []
-        for i, ann_config in enumerate(task_config["annotators"]):
-            # Validate annotator config
-            self._validate_config_keys(ann_config, AnnotatorConfig, f"annotators[{i}]")
-            annotator = AnnotatorConfig.from_dict(ann_config)
-            if annotator.type != "curator":
-                raise ValueError(
-                    f"Unsupported annotator type: {annotator.type}. Only 'curator' is supported."
-                )
-
-            annotators.append(annotator)
+        annotators = self._parse_annotators(task_config["annotators"], "annotators")
+        profiles = {}
+        for name, profile in task_config.get("profiles", {}).items():
+            path = f"profiles.{name}"
+            self._validate_config_keys(profile, TaskProfile, path)
+            profiles[name] = TaskProfile(
+                task_id=profile["task_id"],
+                num_samples=profile["num_samples"],
+                annotators=self._parse_annotators(
+                    profile["annotators"], f"{path}.annotators"
+                ),
+            )
 
         # Parse and validate ensemble config
         self._validate_config_keys(task_config["ensemble"], EnsembleConfig, "ensemble")
@@ -324,7 +343,23 @@ class AnnotatorConfigManager:
             ensemble=ensemble,
             dataset=dataset,
             num_samples=task_config.get("num_samples", 1),
+            profiles=profiles,
         )
+
+    def get_task_runs(self) -> List[TaskConfig]:
+        """Return the main task followed by its additional runs."""
+        runs = [self.task]
+        for profile in self.task.profiles.values():
+            runs.append(
+                replace(
+                    self.task,
+                    task_id=profile.task_id,
+                    num_samples=profile.num_samples,
+                    annotators=profile.annotators,
+                    profiles={},
+                )
+            )
+        return runs
 
     def get_enabled_annotators(self) -> List[AnnotatorConfig]:
         """Get list of enabled annotators.

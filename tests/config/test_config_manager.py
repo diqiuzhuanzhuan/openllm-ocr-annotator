@@ -204,3 +204,40 @@ def test_dataset_from_dict_preserves_configured_output_directory(tmp_path):
     config = DatasetConfig.from_dict({"name": "sample", "output_dir": output_dir})
 
     assert config.output_dir == str(output_dir)
+
+
+def test_app_runs_main_task_then_sampling_profile(monkeypatch, tmp_yaml_config):
+    from unittest.mock import Mock
+
+    from omegaconf import OmegaConf
+
+    from apps import app
+
+    run = Mock()
+    monkeypatch.setattr(app, "run_batch_annotation", run)
+    monkeypatch.setattr(app, "load_dotenv", Mock())
+    config = OmegaConf.load(tmp_yaml_config)
+    config.task.profiles = {
+        "sampling": {
+            "task_id": "test_sampling",
+            "num_samples": 16,
+            "annotators": [
+                {
+                    "name": "sampler",
+                    "provider": {"generation_params": {"temperature": 1.0}},
+                }
+            ],
+        }
+    }
+    app.main(config)
+
+    standard, sampling = (call.kwargs for call in run.call_args_list)
+    assert standard["task_config"].task_id == "test_task"
+    assert standard["num_samples"] == 1
+    assert [item.name for item in standard["annotator_configs"]] == ["annotator_a"]
+    assert sampling["task_config"].task_id == "test_sampling"
+    assert sampling["num_samples"] == 16
+    (sampler,) = sampling["annotator_configs"]
+    assert sampler.name == "sampler"
+    assert sampler.temperature == 1.0
+    assert sampling["task_config"].prompt_path == standard["task_config"].prompt_path

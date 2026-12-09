@@ -33,151 +33,107 @@ cd openllm-ocr-annotator
 uv sync --group dev
 ```
 
-复制环境变量模板，并配置需要使用的模型服务商：
+首次配置时，从项目根目录复制环境变量模板，再填写所用服务商的变量。
 
 ```bash
 cp .env.example .env
 ```
 
-`apps/app.py` 会自动加载 `.env`。
+`apps/app.py` 会自动加载项目根目录的 `.env`。以下命令请在项目根目录的虚拟环境中运行，也可以使用 `uv run python`。
 
 ## 🚀 快速开始
 
-运行以下命令启动标注工具：
+运行 `python apps/app.py` 会加载 `configs/config.yaml`。自定义配置放在 `configs/` 下，运行时通过 `--config-name` 指定文件名，省略 `.yaml` 后缀。
 
-```bash
-python apps/app.py
-```
+### 创建标注任务
 
-### 使用示例
-
-标注入口现在使用 [Hydra](https://hydra.cc/) 配置组。默认入口会加载 `configs/config.yaml`，通常不再需要传入 `--config` 参数。
-
-#### 基础用法
-
-使用默认配置运行：
-
-```bash
-python apps/app.py
-```
-
-从命令行覆盖配置项：
-
-```bash
-python apps/app.py task.max_files=10 task.input_dir=./data/images
-python apps/app.py task.output_dir=./data/outputs dataset=foreign_trade
-```
-
-只打印最终解析后的配置，不执行标注：
-
-```bash
-python apps/app.py --cfg job
-```
-
-#### 配置结构
-
-Hydra 会从 `configs/config.yaml` 组合运行时配置：
+将下面的示例保存为 `configs/ocr_demo.yaml`。把图片放到 `./data/images`，并将 `<model-name>` 换成接口支持的视觉模型名。
 
 ```yaml
 defaults:
   - base_schema
-  - task: foreign_trade
-  - annotators@task: foreign_trade_default
-  - ensemble@task: weighted_vote
-  - dataset@task: foreign_trade
   - _self_
 
-version: "1.0"
+task:
+  task_id: ocr_demo
+  input_dir: ./data/images
+  output_dir: ./data/outputs
+  prompt_path: ./examples/prompt_templates.yaml
+  annotators:
+    - name: ocr
+      type: curator
+      task: ocr
+      provider:
+        model_name: "openai/<model-name>"
+        backend: litellm
+  ensemble:
+    enabled: false
+  dataset:
+    enabled: false
 
 hydra:
   job:
     chdir: false
 ```
 
-注册的结构化 schema 会在组合阶段校验字段名和字段类型；未知配置项会直接报错，
-不会再被静默忽略。
-
-任务配置位于 `configs/task/foreign_trade.yaml`：
-
-```yaml
-task_id: foreign_trade_20250519
-input_dir: "./data/images"
-output_dir: "./data/outputs"
-max_files: 20
-num_samples: 1
+```bash
+python apps/app.py --config-name ocr_demo --cfg job
+python apps/app.py --config-name ocr_demo task.max_files=10
 ```
 
-标注器配置位于 `configs/annotators/foreign_trade_default.yaml`，并通过 `annotators@task` 合并到 `task.annotators`：
+`--cfg job` 只显示 Hydra 合并后的配置。`base_schema` 定义可用字段和类型。`hydra.job.chdir: false` 让相对路径继续以启动命令时所在的目录为基准。
+
+也可以用 Hydra 配置组拆分参数。例如 `annotators@task: my_models` 会加载 `configs/annotators/my_models.yaml`，将其中的 `annotators` 列表合并到 `task.annotators`。
+
+### 连接模型
+
+在 `.env` 中填写接口需要的环境变量。模型名前缀告诉 LiteLLM 使用哪种协议。
+
+| 接口 | `provider.model_name` | 环境变量 |
+| --- | --- | --- |
+| OpenAI 或 OpenAI 兼容网关 | `openai/<model-name>` | `OPENAI_API_KEY`，自定义地址时设置 `OPENAI_BASE_URL` |
+| Gemini 官方 API | `gemini/<model-name>` | `GEMINI_API_KEY`，自定义地址时设置 `GEMINI_API_BASE` |
+| Gemini 的 OpenAI 兼容网关 | `openai/google/<model-name>` | `GEMINI_API_KEY`、`GEMINI_API_BASE` |
+| 本机 vLLM 上的 Qwen | `openai/Qwen/<model-name>` | 服务开启认证时设置 `VLLM_API_KEY` |
+
+连接本机 vLLM 时，将 `provider.backend_params.base_url` 设为本机服务地址，例如 `http://127.0.0.1:8000/v1`，并使用服务实际提供的模型名。使用兼容网关时填写包含所需版本路径的 Base URL，客户端会追加 `/chat/completions`。
+
+使用 LiteLLM 后端时，同时设置 `provider.backend_params.max_requests_per_minute` 和 `max_tokens_per_minute` 可让 Curator 直接使用配置的限流值，并跳过启动探测。
+
+### 配置提示词
+
+`task.prompt_path` 指定任务共用的提示词。单个标注器可以用自己的 `prompt_path` 覆盖它。两处都省略时，程序会加载 [examples/prompt_templates.yaml](examples/prompt_templates.yaml)。
+
+**YAML 模板。** 程序按标注器的类型和任务查找模板，例如 `curator.ocr`，找不到时使用 `default` 下的同名任务。`variables` 提供 `{{变量名}}` 的替换值。`&ocr` 为 YAML 配置块命名，`*ocr` 复用该配置块。
 
 ```yaml
-annotators:
-  - name: "gpt"
-    type: curator
-    task: "vision_extraction"
-    provider:
-      model_name: "openai/gpt-5"
-      backend: "litellm"
-      backend_params:
-        require_all_responses: false
-        max_tokens_per_minute: 100000000
-      generation_params:
-        max_tokens: 4096
-    weight: 1.0
-    output_format: json
-    enabled: true
-    prompt_path: "./examples/prompt_templates.yaml"
-```
+variables:
+  output_format: JSON
 
-投票和数据集配置分别放在独立配置组中：
+default:
+  ocr: &ocr
+    system: "Transcribe visible text and return {{output_format}}."
+    user: "Extract the text from this image."
 
-```yaml
-# configs/ensemble/weighted_vote.yaml
-ensemble:
-  enabled: true
-  method: "weighted_vote"
-  min_confidence: 0.5
-  agreement_threshold: 0.6
-  output_format: json
-```
-
-```yaml
-# configs/dataset/foreign_trade.yaml
-dataset:
-  enabled: true
-  name: "foreign_trade_20250519"
-  version: "1.0"
-  description: "Dataset for foreign trade document analysis."
-  format: json
-  output_dir: "./datasets/foreign_trade_20250519"
-  split_ratio: 0.9
-  num_samples: -1
-```
-
-`dataset.output_dir` 是独立的输出根目录，不会与 `task.output_dir` 拼接。
-转换后的 Hugging Face 数据集位于该目录下的 `dataset/` 子目录。
-
-`prompt_templates.yaml` 仍然通过 `prompt_path` 配置：
-
-```yaml
 curator:
-  vision_extraction:
-    system: |
-      You are an expert in foreign trade document analysis. Your task is to extract key information
-      from Chinese foreign trade documents with high precision.
-
-    user: |
-      Analyze this foreign trade document and extract the following specific fields:......
+  ocr: *ocr
 ```
 
-**注意**：所有标注结果都会存储在 `{task.output_dir}/{annotator.name}/{annotator.model}` 中。可以在 `configs/annotators/*.yaml` 中添加多个标注器，并通过命令行切换配置组。
+**文本文件。** 将 `prompt_path` 指向包含 `system.txt` 和 `user.txt` 的目录，两个文件均使用 UTF-8 编码。程序先发送独立的 system 消息，再在 user 消息里依次放入图片和 `user.txt` 的内容。
 
-#### 验证标注结果（抽样并检查标注）
+### 采样与输出
+
+`task.num_samples` 指定每张图片的采样次数。如果要在同一条命令里追加另一组标注，可在 `task.profiles` 下添加一项。每项复用主任务的输入、提示词和输出根目录，并定义自己的 `task_id`、`num_samples` 和 `annotators`。`temperature` 等生成参数写在 `provider.generation_params` 下。
+
+标注结果以 JSON 写入 `{task.output_dir}/{task.task_id}/{annotator.name}/{annotator.model}/`。模型名里的 `/` 会形成子目录。多次采样的结果分别在 `sampling/sample_0/`、`sampling/sample_1/` 等目录下。程序会复用已有结果。修改提示词或采样参数后，可以换一个任务 ID 来保留旧结果并重新运行。
+
+设置 `task.ensemble.enabled` 可以对标注结果投票。若还要导出 Hugging Face 数据集，同时启用 `task.dataset.enabled`。导出的数据集位于 `{task.dataset.output_dir}/dataset/`。
+
+可通过以下命令在网页上查看标注结果。
 
 ```bash
 streamlit run apps/streamlit_viewer.py
 ```
-
-运行后可以查看标注准确率，并通过 Web 界面浏览标注结果。
 
 ## 开发
 

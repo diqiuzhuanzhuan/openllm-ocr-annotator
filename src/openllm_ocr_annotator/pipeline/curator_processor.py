@@ -6,8 +6,11 @@ import json
 import mimetypes
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from datasets import Dataset
 
@@ -103,6 +106,11 @@ def _set_provider_api_key(config: AnnotatorConfig) -> None:
 def _provider_base_url(config: AnnotatorConfig) -> str | None:
     if config.base_url:
         return config.base_url
+    if (config.model or "").startswith("openai/google/"):
+        gateway = os.getenv("GEMINI_API_BASE")
+        if gateway:
+            return gateway
+
     provider = _provider_from_model(config)
     env_by_provider = {
         "openai": "OPENAI_BASE_URL",
@@ -115,6 +123,68 @@ def _provider_base_url(config: AnnotatorConfig) -> str | None:
     }
     env_var = env_by_provider.get(provider, "OPENAI_BASE_URL")
     return os.getenv(env_var)
+
+
+@contextmanager
+def _provider_credentials(config: AnnotatorConfig):
+    gateway = os.getenv("GEMINI_API_BASE")
+    base_url = (config.backend_params or {}).get("base_url", _provider_base_url(config))
+    model = config.model or ""
+    uses_gemini_gateway = (
+        model.startswith("openai/google/")
+        and gateway
+        and base_url
+        and base_url.rstrip("/") == gateway.rstrip("/")
+    )
+    if uses_gemini_gateway:
+        api_key = config.api_key or os.getenv("GEMINI_API_KEY")
+    elif model.startswith("openai/Qwen/") and urlsplit(base_url or "").hostname in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
+        api_key = config.api_key or os.getenv("VLLM_API_KEY") or "EMPTY"
+    else:
+        _set_provider_api_key(config)
+        yield
+        return
+
+    import litellm
+
+    previous_key = os.getenv("OPENAI_API_KEY")
+    previous_base_url = litellm.api_base
+    if api_key:
+        os.environ["OPENAI_API_KEY"] = api_key
+    try:
+        yield
+    finally:
+        litellm.api_base = previous_base_url
+        if previous_key is None:
+            os.environ.pop("OPENAI_API_KEY", None)
+        else:
+            os.environ["OPENAI_API_KEY"] = previous_key
+
+
+@contextmanager
+def _curator_rate_limit_probe(config: AnnotatorConfig):
+    params = config.backend_params or {}
+    has_manual_limits = params.get("max_requests_per_minute") and params.get(
+        "max_tokens_per_minute"
+    )
+    has_split_limits = params.get("max_input_tokens_per_minute") or params.get(
+        "max_output_tokens_per_minute"
+    )
+    if config.backend != "litellm" or not has_manual_limits or has_split_limits:
+        yield
+        return
+
+    from bespokelabs.curator.request_processor.online.litellm_online_request_processor import (
+        LiteLLMOnlineRequestProcessor,
+    )
+
+    # Curator probes the gateway even when both limits are supplied by the caller.
+    with patch.object(LiteLLMOnlineRequestProcessor, "test_call", return_value={}):
+        yield
 
 
 if curator is not None:
@@ -147,13 +217,25 @@ if curator is not None:
             mime_type = mime_type or "image/png"
             with open(row["image_path"], "rb") as image_file:
                 image_b64 = base64.b64encode(image_file.read()).decode("utf-8")
-            image_url = f"data:{mime_type};base64,{image_b64}"
+            image = {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
+            }
+            if self.prompt_manager.is_prompt_directory:
+                return [
+                    {"role": "system", "content": prompts["system"]},
+                    {
+                        "role": "user",
+                        "content": [image, {"type": "text", "text": prompts["user"]}],
+                    },
+                ]
+
             return [
                 {
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt_text},
-                        {"type": "image_url", "image_url": {"url": image_url}},
+                        image,
                     ],
                 }
             ]
@@ -225,10 +307,10 @@ class CuratorAnnotatorProcessor:
             self.config.model,
             len(dataset),
         )
-        _set_provider_api_key(self.config)
         _enable_aiohttp_proxy_from_env()
-        llm = self._create_llm()
-        response = llm(dataset, working_dir=str(self._curator_working_dir()))
+        with _provider_credentials(self.config):
+            llm = self._create_llm()
+            response = llm(dataset, working_dir=str(self._curator_working_dir()))
         self._save_response_dataset(response)
 
     def _ensure_output_dirs(self) -> None:
@@ -254,16 +336,17 @@ class CuratorAnnotatorProcessor:
     def _create_llm(self) -> CuratorVisionLLM:
         generation_params = _merged_generation_params(self.config)
         backend_params = _merged_backend_params(self.config)
-        llm = CuratorVisionLLM(
-            model_name=self.config.model,
-            backend=_optional_config(self.config, "backend"),
-            batch=False,
-            generation_params=generation_params,
-            backend_params=backend_params or None,
-            prompt_manager=self.prompt_manager,
-            annotator_type=self.config.type,
-            task=self.config.task,
-        )
+        with _curator_rate_limit_probe(self.config):
+            llm = CuratorVisionLLM(
+                model_name=self.config.model,
+                backend=_optional_config(self.config, "backend"),
+                batch=False,
+                generation_params=generation_params,
+                backend_params=backend_params or None,
+                prompt_manager=self.prompt_manager,
+                annotator_type=self.config.type,
+                task=self.config.task,
+            )
         self._patch_token_estimation(llm)
         return llm
 
