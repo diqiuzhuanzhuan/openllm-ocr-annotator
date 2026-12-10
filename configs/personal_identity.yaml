@@ -1,0 +1,18 @@
+defaults:
+  - base_schema
+  - annotators@task: personal_identity
+  - _self_
+
+task:
+  task_id: personal_identity
+  input_dir: ./personal-identity/images
+  output_dir: ./data/outputs
+  prompt_path: ./personal-identity/prompts/01
+  ensemble:
+    enabled: false
+  dataset:
+    enabled: false
+
+hydra:
+  job:
+    chdir: false

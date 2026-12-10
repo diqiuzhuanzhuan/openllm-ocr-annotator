@@ -1,0 +1,46 @@
+annotators:
+  - name: gemini
+    type: curator
+    task: vision_extraction
+    provider:
+      model_name: openai/google/gemini-3.8-flash
+      backend: litellm
+      backend_params:
+        max_requests_per_minute: 60
+        max_tokens_per_minute: 600000
+        max_retries: 1
+      generation_params:
+        max_retries: 0
+
+  - &qwen
+    name: qwen
+    type: curator
+    task: vision_extraction
+    provider: &qwen_provider
+      model_name: openai/Qwen/Qwen3.6-35B-A3B
+      backend: litellm
+      backend_params:
+        base_url: http://127.0.0.1:8980/v1
+        max_requests_per_minute: 60
+        max_tokens_per_minute: 600000
+        max_concurrent_requests: 1
+        request_timeout: 300
+        max_retries: 1
+      generation_params: &qwen_generation
+        max_retries: 0
+        extra_body:
+          chat_template_kwargs:
+            enable_thinking: false
+
+profiles:
+  qwen_pass16:
+    task_id: personal_identity_qwen_pass16
+    num_samples: 16
+    annotators:
+      - <<: *qwen
+        provider:
+          <<: *qwen_provider
+          generation_params:
+            <<: *qwen_generation
+            temperature: 1.0
+            top_p: 0.95
